@@ -1,0 +1,718 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <title>업무 관리 시스템</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-app-compat.js"></script>
+    <script src="https://www.gstatic.com/firebasejs/10.7.1/firebase-database-compat.js"></script>
+    <script src="https://unpkg.com/lucide@latest"></script>
+    <!-- SortableJS for drag and drop -->
+    <script src="https://cdn.jsdelivr.net/npm/sortablejs@1.15.0/Sortable.min.js"></script>
+    <style>
+        body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif; background-color: #f8fafc; -webkit-tap-highlight-color: transparent; }
+        .safe-bottom { padding-bottom: calc(4rem + env(safe-area-inset-bottom)); }
+        .active-tab { color: #2563eb; }
+        input, textarea, select { border: 1px solid #e2e8f0; border-radius: 0.5rem; padding: 0.7rem; width: 100%; font-size: 16px; }
+        .card { background: white; border-radius: 1rem; box-shadow: 0 1px 3px rgba(0,0,0,0.1); margin-bottom: 1rem; overflow: hidden; }
+        .table-input { border: none; width: 100%; padding: 4px; background: transparent; font-size: 13px; }
+        th { background: #f1f5f9; font-size: 0.75rem; padding: 0.5rem; text-align: left; }
+        td { border-bottom: 1px solid #f1f5f9; padding: 0.25rem 0.5rem; }
+        #loading-overlay { display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.5); z-index: 9999; justify-content: center; align-items: center; color: white; }
+        .handle { cursor: grab; padding-right: 10px; color: #cbd5e1; }
+        .sortable-ghost { opacity: 0.4; background: #ebf2ff; }
+        img.preview { max-width: 100%; border-radius: 0.5rem; margin-top: 0.5rem; border: 1px solid #e2e8f0; }
+    </style>
+</head>
+<body class="text-gray-800">
+
+    <div id="loading-overlay">처리 중...</div>
+
+    <div id="app" class="pb-20">
+        <header class="sticky top-0 bg-white border-b z-40 p-4 flex justify-between items-center">
+            <h1 id="page-title" class="text-xl font-bold text-blue-600">업무 관리</h1>
+            <div id="header-actions"></div>
+        </header>
+
+        <main class="p-4" id="view-content"></main>
+    </div>
+
+    <nav class="fixed bottom-0 left-0 right-0 bg-white border-t flex justify-around items-center p-2 z-50 shadow-lg">
+        <button onclick="changeView('calendar')" class="flex flex-col items-center p-2 tab-btn" id="tab-calendar">
+            <i data-lucide="calendar"></i>
+            <span class="text-[10px] mt-1">달력</span>
+        </button>
+        <button onclick="changeView('sites')" class="flex flex-col items-center p-2 tab-btn" id="tab-sites">
+            <i data-lucide="map-pin"></i>
+            <span class="text-[10px] mt-1">현장</span>
+        </button>
+        <button onclick="changeView('companies')" class="flex flex-col items-center p-2 tab-btn" id="tab-companies">
+            <i data-lucide="building-2"></i>
+            <span class="text-[10px] mt-1">업체</span>
+        </button>
+        <button onclick="changeView('contacts')" class="flex flex-col items-center p-2 tab-btn" id="tab-contacts">
+            <i data-lucide="users"></i>
+            <span class="text-[10px] mt-1">담당자</span>
+        </button>
+        <button onclick="changeView('check')" class="flex flex-col items-center p-2 tab-btn" id="tab-check">
+            <i data-lucide="check-square"></i>
+            <span class="text-[10px] mt-1">체크</span>
+        </button>
+        <button onclick="changeView('filter')" class="flex flex-col items-center p-2 tab-btn" id="tab-filter">
+            <i data-lucide="filter"></i>
+            <span class="text-[10px] mt-1">필터</span>
+        </button>
+    </nav>
+
+    <script>
+        const firebaseConfig = {
+            apiKey: "AIzaSyADAuRJ6WkvxhT9D7f8xMBkmf38wur5CEY",
+            authDomain: "management-d134a.firebaseapp.com",
+            databaseURL: "https://management-d134a-default-rtdb.asia-southeast1.firebasedatabase.app",
+            projectId: "management-d134a",
+            storageBucket: "management-d134a.firebasestorage.app",
+            messagingSenderId: "827517651014",
+            appId: "1:827517651014:web:e823aa87e8e8f33a9fa247"
+        };
+        firebase.initializeApp(firebaseConfig);
+        const db = firebase.database();
+
+        let currentView = 'calendar';
+        let selectedDate = new Date().toISOString().split('T')[0];
+        let currentMonth = new Date();
+        let hiddenCheckIds = JSON.parse(localStorage.getItem('hiddenCheckIds') || '[]');
+        let tempImageBase64 = "";
+
+        function showLoading(show) { document.getElementById('loading-overlay').style.display = show ? 'flex' : 'none'; }
+        function renderIcons() { lucide.createIcons(); }
+
+        function updateActiveTab(viewId) {
+            document.querySelectorAll('.tab-btn').forEach(btn => btn.classList.remove('active-tab'));
+            const activeTab = document.getElementById('tab-' + viewId);
+            if (activeTab) activeTab.classList.add('active-tab');
+        }
+
+        async function changeView(view, params = {}) {
+            tempImageBase64 = "";
+            currentView = view;
+            updateActiveTab(view);
+            const content = document.getElementById('view-content');
+            const title = document.getElementById('page-title');
+            showLoading(true);
+
+            try {
+                switch(view) {
+                    case 'calendar':
+                        title.innerText = "업무 달력";
+                        renderCalendar();
+                        break;
+                    case 'dailyLog':
+                        title.innerText = params.id ? "업무일지 수정" : "새 업무일지";
+                        renderDailyLogForm(params.id, params.date || selectedDate);
+                        break;
+                    case 'dailyLogList':
+                        title.innerText = `${params.date} 업무`;
+                        renderDailyLogList(params.date);
+                        break;
+                    case 'sites':
+                        title.innerText = "현장 관리";
+                        renderList('sites', '현장명');
+                        break;
+                    case 'siteDetail':
+                        title.innerText = "현장 상세";
+                        renderSiteDetail(params.name);
+                        break;
+                    case 'companies':
+                        title.innerText = "업체 관리";
+                        renderList('companies', '업체명');
+                        break;
+                    case 'companyDetail':
+                        title.innerText = "업체 상세";
+                        renderCompanyDetail(params.name);
+                        break;
+                    case 'contacts':
+                        title.innerText = "담당자 관리";
+                        renderList('contacts', '담당자');
+                        break;
+                    case 'contactDetail':
+                        title.innerText = "담당자 상세";
+                        renderContactDetail(params.name);
+                        break;
+                    case 'check':
+                        title.innerText = "체크 리스트";
+                        renderCheckList();
+                        break;
+                    case 'filter':
+                        title.innerText = "필터 검색";
+                        renderFilterView();
+                        break;
+                }
+            } catch (err) {
+                console.error(err);
+            }
+            showLoading(false);
+            renderIcons();
+        }
+
+        // --- CALENDAR ---
+        function renderCalendar() {
+            const container = document.getElementById('view-content');
+            const year = currentMonth.getFullYear();
+            const month = currentMonth.getMonth();
+            const firstDay = new Date(year, month, 1).getDay();
+            const daysInMonth = new Date(year, month + 1, 0).getDate();
+            const monthNames = ["1월", "2월", "3월", "4월", "5월", "6월", "7월", "8월", "9월", "10월", "11월", "12월"];
+
+            let html = `
+                <div class="flex justify-between items-center mb-4">
+                    <button onclick="prevMonth()" class="p-2 bg-white rounded-lg border shadow-sm"><i data-lucide="chevron-left"></i></button>
+                    <h2 class="text-lg font-bold">${year}년 ${monthNames[month]}</h2>
+                    <button onclick="nextMonth()" class="p-2 bg-white rounded-lg border shadow-sm"><i data-lucide="chevron-right"></i></button>
+                </div>
+                <div class="grid grid-cols-7 gap-1 text-center font-bold mb-2">
+                    <div class="text-red-500">일</div><div>월</div><div>화</div><div>수</div><div>목</div><div>금</div><div class="text-blue-500">토</div>
+                </div>
+                <div class="grid grid-cols-7 gap-1">
+            `;
+            for (let i = 0; i < firstDay; i++) html += `<div></div>`;
+            for (let d = 1; d <= daysInMonth; d++) {
+                const dateStr = `${year}-${String(month + 1).padStart(2, '0')}-${String(d).padStart(2, '0')}`;
+                const isToday = new Date().toISOString().split('T')[0] === dateStr;
+                html += `
+                    <button onclick="changeView('dailyLogList', {date: '${dateStr}'})" 
+                            class="h-16 border rounded-lg flex flex-col items-center justify-center ${isToday ? 'bg-blue-50 border-blue-500' : 'bg-white shadow-sm'}">
+                        <span class="${isToday ? 'font-bold text-blue-600' : ''}">${d}</span>
+                        <div id="dot-${dateStr}" class="w-1.5 h-1.5 bg-blue-400 rounded-full mt-1 hidden"></div>
+                    </button>
+                `;
+                checkLogsExist(dateStr);
+            }
+            html += `</div>`;
+            container.innerHTML = html;
+        }
+
+        async function checkLogsExist(dateStr) {
+            db.ref('logs').orderByChild('date').equalTo(dateStr).on('value', snapshot => {
+                const dot = document.getElementById(`dot-${dateStr}`);
+                if (dot) {
+                    if (snapshot.exists()) dot.classList.remove('hidden');
+                    else dot.classList.add('hidden');
+                }
+            });
+        }
+        function prevMonth() { currentMonth.setMonth(currentMonth.getMonth() - 1); renderCalendar(); renderIcons(); }
+        function nextMonth() { currentMonth.setMonth(currentMonth.getMonth() + 1); renderCalendar(); renderIcons(); }
+
+        // --- DAILY LOG LIST ---
+        async function renderDailyLogList(date) {
+            selectedDate = date;
+            const container = document.getElementById('view-content');
+            const snapshot = await db.ref('logs').orderByChild('date').equalTo(date).once('value');
+            const logs = snapshot.val() || {};
+
+            const prevDate = new Date(new Date(date).getTime() - 86400000).toISOString().split('T')[0];
+            const nextDate = new Date(new Date(date).getTime() + 86400000).toISOString().split('T')[0];
+
+            let html = `
+                <div class="flex items-center justify-between mb-4 gap-2">
+                    <button onclick="changeView('dailyLogList', {date: '${prevDate}'})" class="flex-1 bg-white border py-2 rounded-lg text-sm shadow-sm flex justify-center items-center"><i data-lucide="arrow-left" class="w-4 h-4 mr-1"></i> 전날</button>
+                    <div class="text-center font-bold px-2">${date}</div>
+                    <button onclick="changeView('dailyLogList', {date: '${nextDate}'})" class="flex-1 bg-white border py-2 rounded-lg text-sm shadow-sm flex justify-center items-center">다음 <i data-lucide="arrow-right" class="w-4 h-4 ml-1"></i></button>
+                </div>
+                <div class="mb-4">
+                    <button onclick="changeView('dailyLog', {date: '${date}'})" class="w-full bg-blue-600 text-white py-3 rounded-lg flex justify-center items-center shadow-md font-bold">
+                        <i data-lucide="plus" class="mr-1 w-5 h-5"></i> 새 업무 추가
+                    </button>
+                </div>
+            `;
+
+            if (Object.keys(logs).length === 0) {
+                html += `<div class="text-center py-20 text-gray-400 bg-white rounded-xl border border-dashed">등록된 업무가 없습니다.</div>`;
+            } else {
+                Object.entries(logs).sort((a,b) => b[1].timestamp - a[1].timestamp).forEach(([id, log]) => {
+                    html += `
+                        <div class="card p-4" onclick="changeView('dailyLog', {id: '${id}'})">
+                            <div class="flex justify-between items-start mb-2">
+                                <span class="bg-blue-100 text-blue-800 text-xs font-bold px-2 py-1 rounded">${log.type}</span>
+                                <span class="text-gray-400 text-xs">${new Date(log.timestamp).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</span>
+                            </div>
+                            <h3 class="font-bold text-lg">${log.siteName || '(현장명 없음)'}</h3>
+                            <p class="text-sm text-gray-500">${log.companyName || '업체미정'} / ${log.contactName || '담당자미정'}</p>
+                            <p class="mt-2 text-gray-700 whitespace-pre-wrap line-clamp-3">${log.content}</p>
+                        </div>
+                    `;
+                });
+            }
+            container.innerHTML = html;
+            renderIcons();
+        }
+
+        // --- DAILY LOG FORM ---
+        async function renderDailyLogForm(id, date) {
+            let data = { date: date, siteName: '', companyName: '', contactName: '', type: '진행', content: '', image: '' };
+            if (id) {
+                const snapshot = await db.ref('logs/' + id).once('value');
+                data = snapshot.val();
+            }
+
+            const container = document.getElementById('view-content');
+            container.innerHTML = `
+                <form id="logForm" class="space-y-4">
+                    <div><label class="block text-xs font-bold text-gray-500 mb-1">날짜</label><input type="date" id="logDate" value="${data.date}"></div>
+                    <div><label class="block text-xs font-bold text-gray-500 mb-1">현장명</label><input type="text" id="siteName" value="${data.siteName || ''}" placeholder="현장명을 입력하세요"></div>
+                    <div><label class="block text-xs font-bold text-gray-500 mb-1">업체명</label><input type="text" id="companyName" value="${data.companyName || ''}" placeholder="업체명을 입력하세요"></div>
+                    <div><label class="block text-xs font-bold text-gray-500 mb-1">담당자</label><input type="text" id="contactName" value="${data.contactName || ''}" placeholder="담당자 이름을 입력하세요"></div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 mb-1">구분</label>
+                        <select id="logType">
+                            ${['진행', '견적', '도면', '계약', '미팅', '할일', '기타'].map(t => `<option value="${t}" ${data.type === t ? 'selected' : ''}>${t}</option>`).join('')}
+                        </select>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 mb-1">내용</label>
+                        <textarea id="logContent" rows="8" placeholder="상세 내용을 입력하세요">${data.content || ''}</textarea>
+                    </div>
+                    <div>
+                        <label class="block text-xs font-bold text-gray-500 mb-1">이미지</label>
+                        <input type="file" accept="image/*" onchange="handleImage(event)" class="bg-white">
+                        <div id="imagePreview" class="mt-2">${data.image ? `<img src="${data.image}" class="preview">` : ''}</div>
+                    </div>
+                    <div class="flex flex-col gap-2 pt-4">
+                        <button type="button" onclick="saveLog('${id || ''}')" class="bg-blue-600 text-white py-4 rounded-xl font-bold text-lg shadow-lg">일지 저장</button>
+                        ${id ? `<button type="button" onclick="deleteLog('${id}')" class="bg-red-50 text-red-600 py-3 rounded-xl font-bold border border-red-200">일지 삭제</button>` : ''}
+                        <button type="button" onclick="changeView('dailyLogList', {date: '${data.date}'})" class="bg-gray-100 py-3 rounded-xl font-bold">뒤로가기</button>
+                    </div>
+                </form>
+            `;
+        }
+
+        function handleImage(e) {
+            const file = e.target.files[0];
+            if (!file) return;
+            const reader = new FileReader();
+            reader.onload = (event) => {
+                tempImageBase64 = event.target.result;
+                document.getElementById('imagePreview').innerHTML = `<img src="${tempImageBase64}" class="preview">`;
+            };
+            reader.readAsDataURL(file);
+        }
+
+        async function saveLog(id) {
+            showLoading(true);
+            const logDate = document.getElementById('logDate').value;
+            const logData = {
+                date: logDate,
+                siteName: document.getElementById('siteName').value,
+                companyName: document.getElementById('companyName').value,
+                contactName: document.getElementById('contactName').value,
+                type: document.getElementById('logType').value,
+                content: document.getElementById('logContent').value,
+                image: tempImageBase64 || (id ? (await db.ref('logs/'+id+'/image').once('value')).val() : ""),
+                timestamp: id ? (await db.ref('logs/'+id+'/timestamp').once('value')).val() : Date.now()
+            };
+
+            const ref = id ? db.ref('logs/' + id) : db.ref('logs').push();
+            await ref.set(logData);
+            
+            if (logData.siteName) await db.ref('masters/sites/' + logData.siteName).update({ name: logData.siteName, lastUpdated: Date.now() });
+            if (logData.companyName) await db.ref('masters/companies/' + logData.companyName).update({ name: logData.companyName, lastUpdated: Date.now() });
+            if (logData.contactName) await db.ref('masters/contacts/' + logData.contactName).update({ name: logData.contactName, lastUpdated: Date.now() });
+
+            showLoading(false);
+            changeView('dailyLogList', {date: logDate});
+        }
+
+        async function deleteLog(id) {
+            if (!confirm("이 업무일지를 삭제하시겠습니까?")) return;
+            showLoading(true);
+            try {
+                const snapshot = await db.ref('logs/' + id).once('value');
+                const logDate = snapshot.val() ? snapshot.val().date : selectedDate;
+                await db.ref('logs/' + id).remove();
+                showLoading(false);
+                changeView('dailyLogList', {date: logDate});
+            } catch (err) {
+                showLoading(false);
+                alert("삭제 중 오류가 발생했습니다.");
+            }
+        }
+
+        // --- LIST RENDERER ---
+        async function renderList(type, label) {
+            const container = document.getElementById('view-content');
+            const snapshot = await db.ref('masters/' + type).once('value');
+            const items = snapshot.val() || {};
+            const sortedItems = Object.entries(items).sort((a,b) => (a[1].order || 0) - (b[1].order || 0) || b[1].lastUpdated - a[1].lastUpdated);
+
+            let html = `
+                <div class="mb-4 flex gap-2">
+                    <div class="relative flex-1">
+                        <i data-lucide="search" class="absolute left-3 top-3 w-4 h-4 text-gray-400"></i>
+                        <input type="text" id="searchInput" placeholder="${label} 검색..." onkeyup="filterItems()" class="pl-10">
+                    </div>
+                </div>
+                <div id="itemList" class="space-y-2">
+            `;
+
+            if (sortedItems.length === 0) {
+                html += `<div class="text-center py-20 text-gray-400 bg-white rounded-xl border border-dashed">데이터가 없습니다.</div>`;
+            } else {
+                sortedItems.forEach(([id, item]) => {
+                    const detailView = type === 'sites' ? 'siteDetail' : (type === 'companies' ? 'companyDetail' : 'contactDetail');
+                    html += `
+                        <div class="card p-4 flex justify-between items-center item-row" data-id="${id}" data-name="${item.name}">
+                            <div class="handle"><i data-lucide="grip-vertical"></i></div>
+                            <div onclick="changeView('${detailView}', {name: '${item.name}'})" class="flex-1">
+                                <span class="font-bold text-lg">${item.name}</span>
+                                <div class="text-[10px] text-gray-400 mt-1">최근 활동: ${new Date(item.lastUpdated).toLocaleDateString()}</div>
+                            </div>
+                            <i data-lucide="chevron-right" class="text-gray-300 w-5 h-5"></i>
+                        </div>
+                    `;
+                });
+            }
+            html += `</div>`;
+            container.innerHTML = html;
+            renderIcons();
+
+            const el = document.getElementById('itemList');
+            if (el) {
+                Sortable.create(el, {
+                    handle: '.handle',
+                    animation: 150,
+                    ghostClass: 'sortable-ghost',
+                    onEnd: async function() {
+                        showLoading(true);
+                        const rows = el.querySelectorAll('.item-row');
+                        const updates = {};
+                        rows.forEach((row, index) => {
+                            const itemId = row.getAttribute('data-id');
+                            updates[`masters/${type}/${itemId}/order`] = index;
+                        });
+                        await db.ref().update(updates);
+                        showLoading(false);
+                    }
+                });
+            }
+        }
+
+        function filterItems() {
+            const q = document.getElementById('searchInput').value.toLowerCase();
+            document.querySelectorAll('.item-row').forEach(row => {
+                const name = row.getAttribute('data-name').toLowerCase();
+                row.style.display = name.includes(q) ? 'flex' : 'none';
+            });
+        }
+
+        // --- SITE DETAIL ---
+        async function renderSiteDetail(name) {
+            const snapshot = await db.ref('details/sites/' + name).once('value');
+            let data = snapshot.val() || { company1:'', company2:'', addr1:'', addr2:'', contact1:'', contact2:'', tel1:'', tel2:'', content:'', image:'', giseong: {contract:[], request:[], material:[]} };
+
+            const container = document.getElementById('view-content');
+            container.innerHTML = `
+                <div class="space-y-4">
+                    <div class="card p-4">
+                        <h2 class="font-bold text-xl mb-4 text-blue-600">${name} 정보</h2>
+                        <div class="grid grid-cols-2 gap-3">
+                            <div class="col-span-2"><label class="text-[10px] font-bold text-gray-400">업체명</label><div class="flex gap-1"><input type="text" id="sc1" value="${data.company1 || ''}" placeholder="업체1"><input type="text" id="sc2" value="${data.company2 || ''}" placeholder="업체2"></div></div>
+                            <div class="col-span-2"><label class="text-[10px] font-bold text-gray-400">주소</label><input type="text" id="sa1" value="${data.addr1 || ''}" placeholder="주소1" class="mb-1"><input type="text" id="sa2" value="${data.addr2 || ''}" placeholder="주소2"></div>
+                            <div><label class="text-[10px] font-bold text-gray-400">담당자1</label><input type="text" id="sn1" value="${data.contact1 || ''}"></div>
+                            <div><label class="text-[10px] font-bold text-gray-400">담당자2</label><input type="text" id="sn2" value="${data.contact2 || ''}"></div>
+                            <div><label class="text-[10px] font-bold text-gray-400">연락처1</label><input type="text" id="st1" value="${data.tel1 || ''}"></div>
+                            <div><label class="text-[10px] font-bold text-gray-400">연락처2</label><input type="text" id="st2" value="${data.tel2 || ''}"></div>
+                            <div class="col-span-2">
+                                <label class="text-[10px] font-bold text-gray-400">내용</label>
+                                <textarea id="sct" rows="5" placeholder="현장 관련 내용을 입력하세요">${data.content || ''}</textarea>
+                            </div>
+                            <div class="col-span-2">
+                                <label class="text-[10px] font-bold text-gray-400">그림파일</label>
+                                <input type="file" accept="image/*" onchange="handleImage(event)" class="bg-white text-xs p-2">
+                                <div id="imagePreview" class="mt-2">${data.image ? `<img src="${data.image}" class="preview">` : ''}</div>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div class="card p-4 overflow-x-auto">
+                        <h3 class="font-bold mb-3">기성 관리</h3>
+                        <div class="mb-4">
+                            <h4 class="text-xs font-bold text-blue-500 mb-2">계약내역</h4>
+                            <table class="w-full" id="table-contract">
+                                <thead><tr><th width="30%">항목</th><th>수량</th><th>단가</th><th>금액</th></tr></thead>
+                                <tbody>${(data.giseong.contract || []).map(r => renderGiseongRow('contract', r)).join('')}</tbody>
+                                <tr class="bg-gray-50 font-bold"><td>합계</td><td id="contract-qty-sum">0</td><td></td><td id="contract-total-sum">0</td></tr>
+                            </table>
+                            <button onclick="addRow('contract')" class="mt-2 text-xs text-blue-600 font-bold">+ 내역 추가</button>
+                        </div>
+                        <div class="mb-4">
+                            <h4 class="text-xs font-bold text-green-600 mb-2">청구내역</h4>
+                            <table class="w-full" id="table-request">
+                                <thead><tr><th width="30%">항목</th><th>수량</th><th>단가</th><th>금액</th></tr></thead>
+                                <tbody>${(data.giseong.request || []).map(r => renderGiseongRow('request', r)).join('')}</tbody>
+                                <tr class="bg-gray-50 font-bold"><td>합계</td><td id="request-qty-sum">0</td><td></td><td id="request-total-sum">0</td></tr>
+                            </table>
+                            <button onclick="addRow('request')" class="mt-2 text-xs text-green-600 font-bold">+ 내역 추가</button>
+                        </div>
+                        <div>
+                            <h4 class="text-xs font-bold text-purple-600 mb-2">자재내역</h4>
+                            <table class="w-full" id="table-material">
+                                <thead><tr><th>항목</th><th>청구월</th><th>투입일</th><th>반납일</th></tr></thead>
+                                <tbody>${(data.giseong.material || []).map(r => renderMaterialRow(r)).join('')}</tbody>
+                            </table>
+                            <button onclick="addRow('material')" class="mt-2 text-xs text-purple-600 font-bold">+ 내역 추가</button>
+                        </div>
+                    </div>
+
+                    <div class="card p-4">
+                        <h3 class="font-bold mb-2">진행 상황</h3>
+                        <div id="site-logs" class="text-sm space-y-2"></div>
+                    </div>
+
+                    <div class="flex flex-col gap-2 mb-10">
+                        <button onclick="saveSiteDetail('${name}')" class="bg-blue-600 text-white py-4 rounded-xl font-bold shadow-lg">전체 저장</button>
+                        <button onclick="deleteMasterItem('sites', '${name}')" class="bg-red-50 text-red-600 py-3 rounded-xl font-bold border border-red-200">현장 데이터 삭제</button>
+                        <button onclick="changeView('sites')" class="bg-gray-100 py-3 rounded-xl font-bold">뒤로가기</button>
+                    </div>
+                </div>
+            `;
+            updateTableCalculations('contract');
+            updateTableCalculations('request');
+            loadRelatedLogs('siteName', name, 'site-logs');
+        }
+
+        function renderGiseongRow(type, r) {
+            return `<tr class="data-row-${type}">
+                <td><input type="text" class="table-input" value="${r.item || ''}" data-key="item"></td>
+                <td><input type="number" class="table-input text-right" value="${r.qty || 0}" data-key="qty" onchange="updateTableCalculations('${type}')"></td>
+                <td><input type="number" class="table-input text-right" value="${r.price || 0}" data-key="price" onchange="updateTableCalculations('${type}')"></td>
+                <td class="text-right font-bold row-total">0</td>
+            </tr>`;
+        }
+        function renderMaterialRow(r) {
+            return `<tr class="data-row-material">
+                <td><input type="text" class="table-input" value="${r.item || ''}" data-key="item"></td>
+                <td><input type="text" class="table-input" value="${r.month || ''}" data-key="month"></td>
+                <td><input type="text" class="table-input" value="${r.inDate || ''}" data-key="inDate"></td>
+                <td><input type="text" class="table-input" value="${r.outDate || ''}" data-key="outDate"></td>
+            </tr>`;
+        }
+        function addRow(type) {
+            const tbody = document.querySelector(`#table-${type} tbody`);
+            const tr = document.createElement('tr');
+            tr.className = `data-row-${type}`;
+            tr.innerHTML = (type === 'material') ? renderMaterialRow({}) : renderGiseongRow(type, {});
+            tbody.appendChild(tr);
+        }
+        function updateTableCalculations(type) {
+            if (type === 'material') return;
+            let tQty = 0, tAmt = 0;
+            document.querySelectorAll(`.data-row-${type}`).forEach(row => {
+                const q = parseFloat(row.querySelector('[data-key="qty"]').value) || 0;
+                const p = parseFloat(row.querySelector('[data-key="price"]').value) || 0;
+                const total = q * p;
+                row.querySelector('.row-total').innerText = total.toLocaleString();
+                tQty += q; tAmt += total;
+            });
+            document.getElementById(`${type}-qty-sum`).innerText = tQty.toLocaleString();
+            document.getElementById(`${type}-total-sum`).innerText = tAmt.toLocaleString();
+        }
+
+        async function saveSiteDetail(name) {
+            showLoading(true);
+            const getTData = (type) => {
+                return Array.from(document.querySelectorAll(`.data-row-${type}`)).map(row => {
+                    const obj = {};
+                    row.querySelectorAll('input').forEach(i => obj[i.dataset.key] = i.type === 'number' ? parseFloat(i.value) : i.value);
+                    return obj;
+                });
+            };
+            const currentImgSnapshot = await db.ref('details/sites/' + name + '/image').once('value');
+            const detailData = {
+                company1: document.getElementById('sc1').value, company2: document.getElementById('sc2').value,
+                addr1: document.getElementById('sa1').value, addr2: document.getElementById('sa2').value,
+                contact1: document.getElementById('sn1').value, contact2: document.getElementById('sn2').value,
+                tel1: document.getElementById('st1').value, tel2: document.getElementById('st2').value,
+                content: document.getElementById('sct').value,
+                image: tempImageBase64 || currentImgSnapshot.val() || "",
+                giseong: { contract: getTData('contract'), request: getTData('request'), material: getTData('material') }
+            };
+            await db.ref('details/sites/' + name).set(detailData);
+            showLoading(false);
+            alert("저장되었습니다.");
+        }
+
+        // --- COMPANY & CONTACT DETAILS ---
+        async function renderCompanyDetail(name) {
+            const snapshot = await db.ref('details/companies/' + name).once('value');
+            const data = snapshot.val() || { addr1:'', addr2:'', contact1:'', contact2:'', tel1:'', content:'', image:'' };
+            const container = document.getElementById('view-content');
+            container.innerHTML = `
+                <div class="card p-4 space-y-3">
+                    <h2 class="font-bold text-xl text-blue-600">${name} 정보</h2>
+                    <input type="text" id="ca1" value="${data.addr1 || ''}" placeholder="주소1">
+                    <input type="text" id="cn1" value="${data.contact1 || ''}" placeholder="담당자1">
+                    <input type="text" id="ct1" value="${data.tel1 || ''}" placeholder="연락처">
+                    <label class="text-[10px] font-bold text-gray-400">내용</label>
+                    <textarea id="cct" placeholder="업체 관련 내용을 입력하세요" rows="5">${data.content || ''}</textarea>
+                    <label class="text-[10px] font-bold text-gray-400">그림파일</label>
+                    <input type="file" accept="image/*" onchange="handleImage(event)" class="bg-white text-xs p-2">
+                    <div id="imagePreview" class="mt-2">${data.image ? `<img src="${data.image}" class="preview">` : ''}</div>
+                    <button onclick="saveDetail('companies', '${name}')" class="w-full bg-blue-600 text-white py-4 rounded-xl font-bold shadow-lg">저장</button>
+                    <button onclick="deleteMasterItem('companies', '${name}')" class="w-full bg-red-50 text-red-600 py-3 rounded-xl font-bold border border-red-200 mt-2">삭제</button>
+                    <button onclick="changeView('companies')" class="w-full bg-gray-100 py-3 rounded-xl font-bold">뒤로가기</button>
+                </div>
+                <div class="card p-4"><h3 class="font-bold mb-2">진행 상황</h3><div id="company-logs" class="text-sm space-y-2"></div></div>
+            `;
+            loadRelatedLogs('companyName', name, 'company-logs');
+        }
+
+        async function renderContactDetail(name) {
+            const snapshot = await db.ref('details/contacts/' + name).once('value');
+            const data = snapshot.val() || { addr1:'', tel1:'', email1:'', content:'', image:'' };
+            const container = document.getElementById('view-content');
+            container.innerHTML = `
+                <div class="card p-4 space-y-3">
+                    <h2 class="font-bold text-xl text-blue-600">${name} 정보</h2>
+                    <input type="text" id="ta1" value="${data.addr1 || ''}" placeholder="주소">
+                    <input type="text" id="tt1" value="${data.tel1 || ''}" placeholder="연락처">
+                    <input type="text" id="te1" value="${data.email1 || ''}" placeholder="이메일">
+                    <label class="text-[10px] font-bold text-gray-400">내용</label>
+                    <textarea id="tct" placeholder="담당자 관련 내용을 입력하세요" rows="5">${data.content || ''}</textarea>
+                    <label class="text-[10px] font-bold text-gray-400">그림파일</label>
+                    <input type="file" accept="image/*" onchange="handleImage(event)" class="bg-white text-xs p-2">
+                    <div id="imagePreview" class="mt-2">${data.image ? `<img src="${data.image}" class="preview">` : ''}</div>
+                    <button onclick="saveDetail('contacts', '${name}')" class="w-full bg-blue-600 text-white py-4 rounded-xl font-bold shadow-lg">저장</button>
+                    <button onclick="deleteMasterItem('contacts', '${name}')" class="w-full bg-red-50 text-red-600 py-3 rounded-xl font-bold border border-red-200 mt-2">삭제</button>
+                    <button onclick="changeView('contacts')" class="w-full bg-gray-100 py-3 rounded-xl font-bold">뒤로가기</button>
+                </div>
+                <div class="card p-4"><h3 class="font-bold mb-2">진행 상황</h3><div id="contact-logs" class="text-sm space-y-2"></div></div>
+            `;
+            loadRelatedLogs('contactName', name, 'contact-logs');
+        }
+
+        async function saveDetail(type, name) {
+            showLoading(true);
+            const currentImgSnapshot = await db.ref(`details/${type}/${name}/image`).once('value');
+            const data = type === 'companies' ? {
+                addr1: document.getElementById('ca1').value,
+                contact1: document.getElementById('cn1').value,
+                tel1: document.getElementById('ct1').value,
+                content: document.getElementById('cct').value,
+                image: tempImageBase64 || currentImgSnapshot.val() || ""
+            } : {
+                addr1: document.getElementById('ta1').value,
+                tel1: document.getElementById('tt1').value,
+                email1: document.getElementById('te1').value,
+                content: document.getElementById('tct').value,
+                image: tempImageBase64 || currentImgSnapshot.val() || ""
+            };
+            await db.ref(`details/${type}/${name}`).set(data);
+            showLoading(false);
+            alert("저장되었습니다.");
+        }
+
+        async function deleteMasterItem(type, name) {
+            const label = type === 'sites' ? '현장' : (type === 'companies' ? '업체' : '담당자');
+            if (!confirm(`'${name}' ${label} 정보를 영구적으로 삭제하시겠습니까? 관련 상세 정보도 모두 삭제됩니다.`)) return;
+            showLoading(true);
+            try {
+                await db.ref(`masters/${type}/${name}`).remove();
+                await db.ref(`details/${type}/${name}`).remove();
+                showLoading(false);
+                changeView(type);
+            } catch(e) {
+                showLoading(false);
+                alert("삭제 중 오류가 발생했습니다.");
+            }
+        }
+
+        async function loadRelatedLogs(key, value, containerId) {
+            const snapshot = await db.ref('logs').orderByChild(key).equalTo(value).once('value');
+            const logs = snapshot.val() || {};
+            const html = Object.entries(logs).sort((a,b) => b[1].timestamp - a[1].timestamp).map(([id, log]) => `
+                <div class="p-3 border-b last:border-0 bg-gray-50 rounded-lg mb-2" onclick="changeView('dailyLog', {id:'${id}'})">
+                    <div class="flex justify-between text-[10px] text-gray-400 mb-1"><span>${log.date}</span><b>${log.type}</b></div>
+                    <div class="line-clamp-2 text-xs">${log.content}</div>
+                </div>
+            `).join('');
+            document.getElementById(containerId).innerHTML = html || "관련 내역이 없습니다.";
+        }
+
+        // --- CHECK LIST ---
+        async function renderCheckList() {
+            const snapshot = await db.ref('logs').once('value');
+            const logs = Object.entries(snapshot.val() || {})
+                .filter(([id, log]) => ['견적', '도면', '계약', '미팅', '할일'].includes(log.type) && !hiddenCheckIds.includes(id))
+                .sort((a,b) => b[1].timestamp - a[1].timestamp);
+
+            let html = `<div class="space-y-3">`;
+            if (logs.length === 0) html += `<div class="text-center py-20 text-gray-400">체크할 항목이 없습니다.</div>`;
+            else {
+                logs.forEach(([id, log]) => {
+                    html += `
+                        <div class="card p-4 flex justify-between items-start" id="check-item-${id}">
+                            <div class="flex-1" onclick="changeView('dailyLog', {id: '${id}'})">
+                                <div class="flex items-center gap-2 mb-1"><span class="bg-orange-100 text-orange-700 text-[10px] px-2 py-0.5 rounded font-bold">${log.type}</span><span class="text-xs text-gray-400">${log.date}</span></div>
+                                <h4 class="font-bold">${log.siteName || '미지정'}</h4>
+                                <p class="text-sm text-gray-500 line-clamp-1">${log.content}</p>
+                            </div>
+                            <button onclick="hideCheckItem('${id}')" class="ml-2 text-gray-300"><i data-lucide="x-circle"></i></button>
+                        </div>
+                    `;
+                });
+            }
+            document.getElementById('view-content').innerHTML = html + `</div>`;
+            renderIcons();
+        }
+
+        function hideCheckItem(id) {
+            hiddenCheckIds.push(id);
+            localStorage.setItem('hiddenCheckIds', JSON.stringify(hiddenCheckIds));
+            document.getElementById('check-item-' + id).remove();
+        }
+
+        // --- FILTER ---
+        function renderFilterView() {
+            document.getElementById('view-content').innerHTML = `
+                <div class="card p-4 space-y-4 shadow-md">
+                    <div><label class="text-[10px] font-bold text-gray-400">현장명</label><input type="text" id="fSite"></div>
+                    <div><label class="text-[10px] font-bold text-gray-400">업체명</label><input type="text" id="fCompany"></div>
+                    <div><label class="text-[10px] font-bold text-gray-400">담당자</label><input type="text" id="fContact"></div>
+                    <div><label class="text-[10px] font-bold text-gray-400">구분</label><select id="fType"><option value="">전체</option>${['진행', '견적', '도면', '계약', '미팅', '할일', '기타'].map(t => `<option value="${t}">${t}</option>`).join('')}</select></div>
+                    <button onclick="executeFilter()" class="w-full bg-blue-600 text-white py-4 rounded-xl font-bold shadow-lg">검색</button>
+                </div>
+                <div id="filterResults" class="space-y-3 mt-4"></div>
+            `;
+        }
+
+        async function executeFilter() {
+            const fs = document.getElementById('fSite').value.toLowerCase();
+            const fc = document.getElementById('fCompany').value.toLowerCase();
+            const fn = document.getElementById('fContact').value.toLowerCase();
+            const ft = document.getElementById('fType').value;
+
+            showLoading(true);
+            const snapshot = await db.ref('logs').once('value');
+            const filtered = Object.entries(snapshot.val() || {}).filter(([id, log]) => 
+                (!fs || log.siteName?.toLowerCase().includes(fs)) &&
+                (!fc || log.companyName?.toLowerCase().includes(fc)) &&
+                (!fn || log.contactName?.toLowerCase().includes(fn)) &&
+                (!ft || log.type === ft)
+            ).sort((a,b) => b[1].timestamp - a[1].timestamp);
+
+            document.getElementById('filterResults').innerHTML = filtered.length ? filtered.map(([id, log]) => `
+                <div class="card p-4" onclick="changeView('dailyLog', {id: '${id}'})">
+                    <div class="flex justify-between text-[10px] mb-1"><span class="font-bold text-blue-600">${log.type}</span><span class="text-gray-400">${log.date}</span></div>
+                    <div class="font-bold">${log.siteName}</div>
+                    <div class="text-xs text-gray-500">${log.companyName} / ${log.contactName}</div>
+                </div>
+            `).join('') : `<div class="text-center py-10 text-gray-400">검색 결과가 없습니다.</div>`;
+            showLoading(false);
+            renderIcons();
+        }
+
+        window.onload = () => changeView('calendar');
+    </script>
+</body>
+</html>
